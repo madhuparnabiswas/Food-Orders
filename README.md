@@ -4,8 +4,8 @@ A full-stack AI-powered food ordering application built with Node.js, Express, M
 
 ## Live Deployment
 
-- **Frontend (Vercel):** `https://food-orders-ashen.vercel.app`
-- **Backend API (Render):** `https://food-orders-oft1.onrender.com`
+- **Frontend (Vercel):** https://food-orders-ashen.vercel.app
+- **Backend API (Render):** https://food-orders-oft1.onrender.com
 
 > **Note on Cold Starts:** The backend runs on Render's free tier and spins down after 15 minutes of inactivity. The first API request may take **30–50 seconds** while the server wakes up; subsequent requests respond normally.
 

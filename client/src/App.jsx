@@ -777,7 +777,7 @@ export default function App() {
                         {/* Guardrails & Profile Section */}
                         <div className="space-y-2.5">
                             <div className="text-[11px] font-medium text-zinc-400 px-1">
-                                Profile & Guardrails
+                                Profile
                             </div>
                             <div className="rounded-2xl bg-[#F9F9F9] border border-zinc-100 p-3 space-y-2.5 text-xs">
                                 <label className="block space-y-1">
