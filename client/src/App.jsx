@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef } from "react";
 import ReactMarkdown from "react-markdown";
 import OrderTracker, { isOrderActive } from "./components/OrderTracker.jsx";
+import logoImg from "./assets/logo.png";
 
 const API_BASE = import.meta.env.VITE_API_URL || "http://localhost:4000";
 const TOKEN_STORAGE_KEY = "twiggy_token";
@@ -154,9 +155,11 @@ function AuthScreen({ onAuthenticated, onGuestSession, authError, authLoading, c
         <div className="min-h-screen bg-[#F9F9F9] text-zinc-900 flex items-center justify-center p-4 font-sans">
             <div className="w-full max-w-md bg-white rounded-3xl shadow-[0_20px_60px_-15px_rgba(0,0,0,0.08)] border border-zinc-200/80 p-7 space-y-6">
                 <div className="flex items-center gap-3">
-                    <div className="h-10 w-10 rounded-xl bg-gradient-to-br from-[#FF4925] to-[#FFBA00] flex items-center justify-center text-white font-bold text-sm shadow-sm">
-                        TG
-                    </div>
+                    <img
+                        src={logoImg}
+                        alt="Twiggy Genie"
+                        className="h-10 w-10 rounded-full object-contain shrink-0"
+                    />
                     <div>
                         <h1 className="text-lg font-semibold tracking-tight text-zinc-900 leading-tight">
                             Twiggy Genie
@@ -746,9 +749,11 @@ export default function App() {
                 <aside className="w-full md:w-72 border-b md:border-b-0 md:border-r border-zinc-100 flex flex-col bg-white shrink-0">
                     {/* Brand Header */}
                     <div className="h-16 px-5 border-b border-zinc-100 flex items-center gap-3">
-                        <div className="h-8 w-8 rounded-xl bg-gradient-to-br from-[#FF4925] to-[#FFBA00] flex items-center justify-center text-white font-bold text-sm shadow-sm">
-                            TG
-                        </div>
+                        <img
+                            src={logoImg}
+                            alt="Twiggy Genie"
+                            className="h-8 w-8 rounded-full object-contain shrink-0"
+                        />
                         <div className="min-w-0">
                             <div className="text-sm font-semibold tracking-tight text-zinc-900 leading-tight">
                                 Twiggy Genie
@@ -886,7 +891,7 @@ export default function App() {
 
                         {/* Bottom Live Cart Card (replaces Credits card in reference) */}
                         <div
-                            className={`mt-auto rounded-2xl border p-3.5 transition ${isOverBudget
+                            className={`mt-auto rounded-2xl border p-3.5 transition-all duration-300 ease-in ${isOverBudget
                                 ? "bg-[#FFFBEB] border-[#FFBA00]"
                                 : "bg-[#F9F9F9] border-zinc-100"
                                 }`}
@@ -906,46 +911,54 @@ export default function App() {
                                 )}
                             </div>
 
-                            {cart?.items?.length ? (
-                                <div className="space-y-2">
-                                    <div className="space-y-1 max-h-28 overflow-y-auto text-[11px] text-zinc-600">
-                                        {cart.items.map((item, i) => (
-                                            <div key={i} className="flex justify-between gap-2">
-                                                <span className="truncate">
-                                                    {item.quantity}× {item.name || item.dish_id}
-                                                </span>
-                                                <span className="font-mono text-zinc-800 shrink-0">
-                                                    ₹{item.price * item.quantity}
-                                                </span>
+                            <div
+                                className={`grid transition-[grid-template-rows] duration-300 ease-in ${cart?.items?.length ? "grid-rows-[1fr]" : "grid-rows-[0fr]"
+                                    }`}
+                            >
+                                <div className="min-h-0 overflow-hidden">
+                                    {cart?.items?.length ? (
+                                        <div className="space-y-2">
+                                            <div className="space-y-1 max-h-28 overflow-y-auto text-[11px] text-zinc-600">
+                                                {cart.items.map((item, i) => (
+                                                    <div key={item.dish_id || i} className="flex justify-between gap-2 animate-[msg-in_200ms_ease-in]">
+                                                        <span className="truncate">
+                                                            {item.quantity}× {item.name || item.dish_id}
+                                                        </span>
+                                                        <span className="font-mono text-zinc-800 shrink-0">
+                                                            ₹{item.price * item.quantity}
+                                                        </span>
+                                                    </div>
+                                                ))}
                                             </div>
-                                        ))}
-                                    </div>
 
-                                    <div className="border-t border-zinc-200/70 pt-2 space-y-1.5">
-                                        <div className="flex justify-between text-xs font-semibold text-zinc-900">
-                                            <span>Total</span>
-                                            <span className="font-mono">₹{cartTotal}</span>
+                                            <div className="border-t border-zinc-200/70 pt-2 space-y-1.5">
+                                                <div className="flex justify-between text-xs font-semibold text-zinc-900">
+                                                    <span>Total</span>
+                                                    <span className="font-mono">₹{cartTotal}</span>
+                                                </div>
+                                                {budgetNum > 0 && (
+                                                    <>
+                                                        <div className="h-1.5 w-full rounded-full bg-zinc-200 overflow-hidden">
+                                                            <div
+                                                                className="h-full rounded-full transition-all duration-300 ease-in"
+                                                                style={{
+                                                                    width: `${budgetPct}%`,
+                                                                    backgroundColor: isOverBudget ? "#FFBA00" : "#8EBE2A",
+                                                                }}
+                                                            />
+                                                        </div>
+                                                        <div className="flex justify-between text-[10px] text-zinc-400">
+                                                            <span>{budgetPct}% used</span>
+                                                            <span>₹{budgetNum} budget</span>
+                                                        </div>
+                                                    </>
+                                                )}
+                                            </div>
                                         </div>
-                                        {budgetNum > 0 && (
-                                            <>
-                                                <div className="h-1.5 w-full rounded-full bg-zinc-200 overflow-hidden">
-                                                    <div
-                                                        className="h-full rounded-full transition-all duration-300"
-                                                        style={{
-                                                            width: `${budgetPct}%`,
-                                                            backgroundColor: isOverBudget ? "#FFBA00" : "#8EBE2A",
-                                                        }}
-                                                    />
-                                                </div>
-                                                <div className="flex justify-between text-[10px] text-zinc-400">
-                                                    <span>{budgetPct}% used</span>
-                                                    <span>₹{budgetNum} budget</span>
-                                                </div>
-                                            </>
-                                        )}
-                                    </div>
+                                    ) : null}
                                 </div>
-                            ) : (
+                            </div>
+                            {!cart?.items?.length && (
                                 <p className="text-[11px] text-zinc-400">
                                     Your cart is empty. Ask Genie to add dishes.
                                 </p>
@@ -977,13 +990,12 @@ export default function App() {
                                         return next;
                                     });
                                 }}
-                                className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-[11px] font-medium transition cursor-pointer ${
-                                    hasActiveOrder
-                                        ? "bg-[#FFF1EE] border-[#FF4925]/30 text-[#FF4925]"
-                                        : showOrderTracker
-                                            ? "bg-zinc-900 border-zinc-900 text-white"
-                                            : "bg-white border-zinc-200 text-zinc-600 hover:bg-[#F9F9F9]"
-                                }`}
+                                className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-[11px] font-medium transition cursor-pointer ${hasActiveOrder
+                                    ? "bg-[#FFF1EE] border-[#FF4925]/30 text-[#FF4925]"
+                                    : showOrderTracker
+                                        ? "bg-zinc-900 border-zinc-900 text-white"
+                                        : "bg-white border-zinc-200 text-zinc-600 hover:bg-[#F9F9F9]"
+                                    }`}
                             >
                                 {hasActiveOrder && (
                                     <span className="h-1.5 w-1.5 rounded-full bg-[#FF4925] animate-pulse" />
@@ -1115,7 +1127,7 @@ export default function App() {
                                 {messages.map((msg, i) => (
                                     <div
                                         key={i}
-                                        className={`flex ${msg.role === "user" ? "justify-end" : "justify-start"
+                                        className={`flex animate-[msg-in_250ms_ease-in] ${msg.role === "user" ? "justify-end" : "justify-start"
                                             }`}
                                     >
                                         <div
