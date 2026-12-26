@@ -20,8 +20,10 @@ const cartSchema = new mongoose.Schema(
     pending_confirmation: {
       id: String,
       cart_hash: String,
+      total: Number,
       expires_at: Date,
       requires_high_value_confirm: Boolean,
+      high_value_prompted_at: Date,
     },
   },
   { timestamps: true }

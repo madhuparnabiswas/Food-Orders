@@ -3,6 +3,9 @@ import { requireAuth } from "../middleware/auth.js";
 import * as commerce from "../services/commerceService.js";
 
 const router = express.Router();
+
+
+
 router.use(requireAuth);
 
 router.get("/restaurants", async (req, res) => {

@@ -8,6 +8,8 @@ import commerceRoutes from "./routes/commerceRoutes.js";
 import { requireAuth } from "./middleware/auth.js";
 import { createTwiggyMcpServer } from "./mcp/mcpServer.js";
 import chatRoutes from "./routes/chatRoutes.js";
+import Order from "./models/Order.js";
+import { syncOrderStatus } from "./services/commerceService.js";
 
 dotenv.config();
 
@@ -54,10 +56,26 @@ app.delete("/mcp", (_req, res) => res.status(405).json({ error: "Method not allo
 
 const PORT = process.env.PORT || 4000;
 
+const ORDER_TICKER_INTERVAL_MS = 15_000;
+
 mongoose
   .connect(process.env.MONGO_URI)
   .then(() => {
     console.log("MongoDB connected");
+
+    setInterval(async () => {
+      try {
+        const activeOrders = await Order.find({
+          status: { $nin: ["DELIVERED", "CANCELLED"] },
+        });
+        for (const order of activeOrders) {
+          await syncOrderStatus(order);
+        }
+      } catch (err) {
+        console.error("Order lifecycle ticker error:", err);
+      }
+    }, ORDER_TICKER_INTERVAL_MS);
+
     app.listen(PORT, () => console.log(`Foodapp API running on http://localhost:${PORT}`));
   })
   .catch((err) => {

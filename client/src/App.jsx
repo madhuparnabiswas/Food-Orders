@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef } from "react";
 import ReactMarkdown from "react-markdown";
+import OrderTracker, { isOrderActive } from "./components/OrderTracker.jsx";
 
 const API_BASE = import.meta.env.VITE_API_URL || "http://localhost:4000";
 const TOKEN_STORAGE_KEY = "twiggy_token";
@@ -371,6 +372,12 @@ export default function App() {
     const [profileSaving, setProfileSaving] = useState(false);
     const [profileStatus, setProfileStatus] = useState(null);
     const [cart, setCart] = useState(null);
+    const [orders, setOrders] = useState([]);
+    const [selectedOrderId, setSelectedOrderId] = useState(null);
+    const [showOrderTracker, setShowOrderTracker] = useState(false);
+    const [ordersRefreshing, setOrdersRefreshing] = useState(false);
+    const [cancellingOrderId, setCancellingOrderId] = useState(null);
+    const [cancelOrderError, setCancelOrderError] = useState("");
     const [messages, setMessages] = useState([]);
     const [input, setInput] = useState("");
     const [loading, setLoading] = useState(false);
@@ -381,6 +388,10 @@ export default function App() {
         setToken("");
         setUser(null);
         setCart(null);
+        setOrders([]);
+        setSelectedOrderId(null);
+        setShowOrderTracker(false);
+        setCancelOrderError("");
         setMessages([]);
         setProfileStatus(null);
     };
@@ -397,6 +408,54 @@ export default function App() {
         }
     };
 
+    const fetchOrders = async (activeToken = token, { autoOpen = false, showSpinner = false } = {}) => {
+        if (!activeToken) return [];
+        if (showSpinner) setOrdersRefreshing(true);
+        try {
+            const res = await fetch(`${API_BASE}/api/orders`, {
+                headers: { Authorization: `Bearer ${activeToken}` },
+            });
+            if (!res.ok) return [];
+            const data = await res.json();
+            const list = Array.isArray(data) ? data : [];
+            setOrders(list);
+            if (autoOpen && list.length > 0) {
+                setSelectedOrderId(list[0].order_id);
+                setShowOrderTracker(true);
+            } else if (list.length > 0) {
+                setSelectedOrderId((prev) =>
+                    prev && list.some((o) => o.order_id === prev) ? prev : list[0].order_id
+                );
+            }
+            return list;
+        } catch {
+            return [];
+        } finally {
+            if (showSpinner) setOrdersRefreshing(false);
+        }
+    };
+
+    const handleCancelOrder = async (orderId) => {
+        if (!token || !orderId) return;
+        setCancellingOrderId(orderId);
+        setCancelOrderError("");
+        try {
+            const res = await fetch(`${API_BASE}/api/orders/${orderId}/cancel`, {
+                method: "POST",
+                headers: { Authorization: `Bearer ${token}` },
+            });
+            const data = await res.json();
+            if (!res.ok) {
+                setCancelOrderError(data.error || "Could not cancel order.");
+            }
+            await fetchOrders(token);
+        } catch (err) {
+            setCancelOrderError(`Connection error: ${err.message}`);
+        } finally {
+            setCancellingOrderId(null);
+        }
+    };
+
     const hydrateMe = async (activeToken) => {
         try {
             const res = await fetch(`${API_BASE}/api/auth/me`, {
@@ -410,6 +469,10 @@ export default function App() {
             setUser(me);
             setProfile(userToProfile(me));
             await fetchCart(activeToken);
+            const list = await fetchOrders(activeToken);
+            if (list.some(isOrderActive)) {
+                setShowOrderTracker(true);
+            }
             return true;
         } catch {
             setAuthError("Could not reach the server. Please try again.");
@@ -418,6 +481,16 @@ export default function App() {
             setAuthChecking(false);
         }
     };
+
+    const hasActiveOrder = orders.some(isOrderActive);
+
+    useEffect(() => {
+        if (!token || !hasActiveOrder) return undefined;
+        const id = setInterval(() => {
+            fetchOrders(token);
+        }, 5000);
+        return () => clearInterval(id);
+    }, [token, hasActiveOrder]);
 
     useEffect(() => {
         const stored = localStorage.getItem(TOKEN_STORAGE_KEY);
@@ -468,6 +541,10 @@ export default function App() {
             setMessages([]);
             setCart(null);
             await fetchCart(data.token);
+            const list = await fetchOrders(data.token);
+            if (list.some(isOrderActive)) {
+                setShowOrderTracker(true);
+            }
         } catch (err) {
             setAuthError(`Connection error: ${err.message}`);
         } finally {
@@ -555,6 +632,7 @@ export default function App() {
         setInput("");
         setLoading(true);
 
+        let placedOrderInTurn = false;
         try {
             const res = await fetch(`${API_BASE}/api/chat`, {
                 method: "POST",
@@ -595,6 +673,9 @@ export default function App() {
                                 { toolName: event.toolName, args: event.args, result: null },
                             ];
                         } else if (event.type === "tool_result") {
+                            if (event.toolName === "place_order" && !event.result?.isError) {
+                                placedOrderInTurn = true;
+                            }
                             const tools = [...(last.tools || [])];
                             const target = [...tools]
                                 .reverse()
@@ -619,6 +700,12 @@ export default function App() {
         } finally {
             setLoading(false);
             fetchCart();
+            if (placedOrderInTurn) {
+                setCancelOrderError("");
+                fetchOrders(token, { autoOpen: true });
+            } else {
+                fetchOrders(token);
+            }
         }
     };
 
@@ -880,6 +967,35 @@ export default function App() {
                         </div>
 
                         <div className="flex items-center gap-3 ml-auto">
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    setCancelOrderError("");
+                                    setShowOrderTracker((open) => {
+                                        const next = !open;
+                                        if (next) fetchOrders(token, { showSpinner: true });
+                                        return next;
+                                    });
+                                }}
+                                className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-[11px] font-medium transition cursor-pointer ${
+                                    hasActiveOrder
+                                        ? "bg-[#FFF1EE] border-[#FF4925]/30 text-[#FF4925]"
+                                        : showOrderTracker
+                                            ? "bg-zinc-900 border-zinc-900 text-white"
+                                            : "bg-white border-zinc-200 text-zinc-600 hover:bg-[#F9F9F9]"
+                                }`}
+                            >
+                                {hasActiveOrder && (
+                                    <span className="h-1.5 w-1.5 rounded-full bg-[#FF4925] animate-pulse" />
+                                )}
+                                <span>
+                                    {hasActiveOrder
+                                        ? `Track Order (${orders.find(isOrderActive)?.status.replace(/_/g, " ")})`
+                                        : orders.length
+                                            ? `Orders (${orders.length})`
+                                            : "Orders"}
+                                </span>
+                            </button>
                             <span className="inline-flex items-center gap-1.5 rounded-full bg-[#F1F8E4] border border-[#8EBE2A]/30 px-3 py-1 text-[11px] font-medium text-[#5A7D14]">
                                 <span className="h-1.5 w-1.5 rounded-full bg-[#8EBE2A]" />
                                 MCP Connected
@@ -898,6 +1014,23 @@ export default function App() {
                             </button>
                         </div>
                     </header>
+
+                    {showOrderTracker && (
+                        <OrderTracker
+                            orders={orders}
+                            selectedOrderId={selectedOrderId}
+                            onSelectOrder={(id) => {
+                                setSelectedOrderId(id);
+                                setCancelOrderError("");
+                            }}
+                            onCancelOrder={handleCancelOrder}
+                            onRefresh={() => fetchOrders(token, { showSpinner: true })}
+                            onClose={() => setShowOrderTracker(false)}
+                            refreshing={ordersRefreshing}
+                            cancellingId={cancellingOrderId}
+                            cancelError={cancelOrderError}
+                        />
+                    )}
 
                     {/* Content / Chat Stream */}
                     <main className="flex-1 overflow-y-auto px-6 md:px-10 py-8 flex flex-col">

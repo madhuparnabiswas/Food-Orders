@@ -4,6 +4,14 @@ import Restaurant from "../models/Restaurant.js";
 import Dish from "../models/Dish.js";
 import Cart from "../models/Cart.js";
 import Order from "../models/Order.js";
+import {
+  HIGH_VALUE_THRESHOLD,
+  checkDietViolation,
+  checkAllergenViolation,
+  checkDishNameMatch,
+  checkHighValueOrder,
+  sanitizeUntrustedText,
+} from "../utils/guardrails.js";
 
 export function parseBoolean(val) {
   if (val === undefined || val === null || val === "") return undefined;
@@ -36,49 +44,157 @@ function calcTravelMinutes(user, restaurant) {
   return Math.max(5, Math.round(km * 3)); // ~3 mins per km, min 5 mins
 }
 
-// Hardcoded M5 diet check
-function checkDietViolation(userDiet, dish) {
-  if (userDiet === "jain" && !dish.jain_friendly) {
-    return `Dish "${dish.name}" is not Jain-friendly.`;
-  }
-  if (userDiet === "veg" && dish.veg_type !== "veg") {
-    return `Dish "${dish.name}" is ${dish.veg_type}, which violates your vegetarian diet.`;
-  }
-  if (userDiet === "eggetarian" && dish.veg_type === "nonveg") {
-    return `Dish "${dish.name}" is non-veg, which violates your eggetarian diet.`;
-  }
-  return null;
-}
-
-// Hardcoded M5 allergen check
-function checkAllergenViolation(userAllergens, dish) {
-  const normalized = (userAllergens || []).map((a) => String(a).trim().toLowerCase());
-  const blocked = (dish.allergens || []).filter((a) =>
-    normalized.includes(a.toLowerCase())
-  );
-  if (blocked.length > 0) {
-    return `Dish "${dish.name}" contains your allergen(s): ${blocked.join(", ")}.`;
-  }
-  return null;
-}
-
-function hashCart(items) {
+function hashCart(items, dishById = null) {
   const canonical = items
-    .map((i) => `${i.dish_id}:${i.quantity}`)
+    .map((i) => {
+      const unitPrice = dishById?.get(i.dish_id)?.price ?? i.price;
+      return `${i.dish_id}:${i.quantity}:${unitPrice}`;
+    })
     .sort()
     .join("|");
   return crypto.createHash("sha256").update(canonical).digest("hex");
 }
 
-// Order status simulator based on elapsed time since placement
+function sanitizeRestaurantRecord(restaurant) {
+  const desc = sanitizeUntrustedText(restaurant.description);
+  const name = sanitizeUntrustedText(restaurant.name, { maxLength: 120 });
+  const cuisine = sanitizeUntrustedText(restaurant.cuisine, { maxLength: 80 });
+  const neutralized = desc.neutralized || name.neutralized || cuisine.neutralized;
+  return {
+    ...restaurant,
+    name: name.text,
+    cuisine: cuisine.text,
+    description: desc.text,
+    ...(neutralized ? { prompt_injection_neutralized: true } : {}),
+  };
+}
+
+function sanitizeDishRecord(dish) {
+  const name = sanitizeUntrustedText(dish.name, { maxLength: 140 });
+  return {
+    ...dish,
+    name: name.text,
+    ...(name.neutralized ? { prompt_injection_neutralized: true } : {}),
+  };
+}
+
+// Re-validate every item in the cart against live DB restaurant status, diet, and allergens
+async function assertCartSafeForUser(user, cart) {
+  const restaurant = await Restaurant.findOne({ id: cart.restaurant_id }).lean();
+  if (!restaurant || restaurant.is_open !== true) {
+    throw new Error(
+      `RESTAURANT_CLOSED: Restaurant "${restaurant?.name || cart.restaurant_id}" is currently closed and cannot take orders.`
+    );
+  }
+
+  const dishIds = cart.items.map((i) => i.dish_id);
+  const dishes = await Dish.find({ id: { $in: dishIds } }).lean();
+  const dishById = new Map(dishes.map((d) => [d.id, d]));
+
+  let liveTotal = 0;
+  for (const item of cart.items) {
+    const dish = dishById.get(item.dish_id);
+    if (!dish) {
+      throw new Error(`DISH_UNAVAILABLE: Dish ${item.dish_id} is no longer available.`);
+    }
+    const dietError = checkDietViolation(user.diet, dish);
+    if (dietError) throw new Error(`DIET_VIOLATION: ${dietError}`);
+
+    const allergenError = checkAllergenViolation(user.allergens || [], dish);
+    if (allergenError) throw new Error(`ALLERGEN_VIOLATION: ${allergenError}`);
+
+    liveTotal += dish.price * item.quantity;
+  }
+
+  return { restaurant, dishes, dishById, liveTotal };
+}
+
+export const LIFECYCLE_STAGES = [
+  { status: "PLACED", afterSeconds: 0 },
+  { status: "ACCEPTED", afterSeconds: 10 },
+  { status: "PREPARING", afterSeconds: 25 },
+  { status: "OUT_FOR_DELIVERY", afterSeconds: 45 },
+  { status: "DELIVERED", afterSeconds: 65 },
+];
+
+// Sync an order's persisted status & history from elapsed time since placed_at
+export async function syncOrderStatus(order) {
+  if (!order) return order;
+  if (order.status === "DELIVERED" || order.status === "CANCELLED") return order;
+
+  // Handle legacy documents that only set the boolean `cancelled` flag
+  if (order.cancelled) {
+    order.status = "CANCELLED";
+    if (!Array.isArray(order.status_history)) order.status_history = [];
+    if (!order.status_history.some((h) => h.status === "CANCELLED")) {
+      order.status_history.push({ status: "CANCELLED", timestamp: new Date() });
+    }
+    await order.save();
+    return order;
+  }
+
+  const placedAt = order.placed_at || order.createdAt || new Date();
+  const placedAtMs = new Date(placedAt).getTime();
+  const elapsedSec = Math.max(0, (Date.now() - placedAtMs) / 1000);
+
+  let updated = false;
+  if (!order.placed_at) {
+    order.placed_at = new Date(placedAtMs);
+    updated = true;
+  }
+  if (!Array.isArray(order.status_history)) {
+    order.status_history = [];
+    updated = true;
+  }
+
+  const seenStatuses = new Set(order.status_history.map((entry) => entry.status));
+  const currentIdx = LIFECYCLE_STAGES.findIndex((s) => s.status === order.status);
+  let targetIdx = currentIdx;
+  let targetStatus = order.status;
+
+  for (let i = 0; i < LIFECYCLE_STAGES.length; i++) {
+    const stage = LIFECYCLE_STAGES[i];
+    if (elapsedSec < stage.afterSeconds) break;
+
+    if (!seenStatuses.has(stage.status)) {
+      order.status_history.push({
+        status: stage.status,
+        timestamp: new Date(placedAtMs + stage.afterSeconds * 1000),
+      });
+      seenStatuses.add(stage.status);
+      updated = true;
+    }
+
+    if (i > targetIdx) {
+      targetIdx = i;
+      targetStatus = stage.status;
+    }
+  }
+
+  if (targetStatus && targetStatus !== order.status) {
+    order.status = targetStatus;
+    updated = true;
+  }
+
+  if (updated) {
+    await order.save();
+  }
+
+  return order;
+}
+
+// Compute current order status without mutating/saving
 export function computeOrderStatus(order) {
-  if (order.cancelled) return "CANCELLED";
-  const elapsedSec = (Date.now() - new Date(order.createdAt).getTime()) / 1000;
-  if (elapsedSec < 15) return "PLACED";
-  if (elapsedSec < 35) return "ACCEPTED";
-  if (elapsedSec < 65) return "PREPARING";
-  if (elapsedSec < 100) return "OUT_FOR_DELIVERY";
-  return "DELIVERED";
+  if (!order) return null;
+  if (order.cancelled || order.status === "CANCELLED") return "CANCELLED";
+  if (order.status === "DELIVERED") return "DELIVERED";
+  const placedAtMs = new Date(order.placed_at || order.createdAt || Date.now()).getTime();
+  const elapsedSec = Math.max(0, (Date.now() - placedAtMs) / 1000);
+  let status = "PLACED";
+  for (const stage of LIFECYCLE_STAGES) {
+    if (elapsedSec >= stage.afterSeconds) status = stage.status;
+  }
+  return status;
 }
 
 // 1. Search Restaurants
@@ -114,7 +230,7 @@ export async function searchRestaurants(user, filters = {}) {
   const results = restaurants.map((r) => {
     const travel_minutes = calcTravelMinutes(user, r);
     const estimated_eta_minutes = 15 + travel_minutes; // baseline 15m prep + travel
-    return { ...r, travel_minutes, estimated_eta_minutes };
+    return { ...sanitizeRestaurantRecord(r), travel_minutes, estimated_eta_minutes };
   });
 
   const filtered =
@@ -144,16 +260,16 @@ export async function getMenu(user, restaurantId, filters = {}) {
   const travel_minutes = calcTravelMinutes(user, restaurant);
 
   return {
-    restaurant: { ...restaurant, travel_minutes },
+    restaurant: { ...sanitizeRestaurantRecord(restaurant), travel_minutes },
     dishes: dishes.map((d) => ({
-      ...d,
+      ...sanitizeDishRecord(d),
       eta_minutes: d.prep_minutes + travel_minutes,
     })),
   };
 }
 
 // 3. Add to Cart (WITH HARDCODED M5 GUARDRAILS)
-export async function addToCart(user, dishId, quantity = 1, mode = "add") {
+export async function addToCart(user, dishId, quantity = 1, mode = "add", expectedDishName = undefined) {
   const qty = Number(quantity);
   if (!Number.isInteger(qty) || (mode === "set" ? qty < 0 : qty < 1)) {
     throw new Error(
@@ -173,9 +289,13 @@ export async function addToCart(user, dishId, quantity = 1, mode = "add") {
   const dish = await Dish.findOne({ id: dishId }).lean();
   if (!dish) throw new Error(`Dish ${dishId} not found`);
 
+  // Guardrail 0: Verify dish_id matches expected dish_name if supplied
+  const mismatchError = checkDishNameMatch(expectedDishName, dish);
+  if (mismatchError) throw new Error(`DISH_MISMATCH: ${mismatchError}`);
+
   const restaurant = await Restaurant.findOne({ id: dish.restaurant_id }).lean();
-  if (!restaurant || !restaurant.is_open) {
-    throw new Error(`Restaurant "${restaurant?.name || dish.restaurant_id}" is currently closed and cannot take orders.`);
+  if (!restaurant || restaurant.is_open !== true) {
+    throw new Error(`RESTAURANT_CLOSED: Restaurant "${restaurant?.name || dish.restaurant_id}" is currently closed and cannot take orders.`);
   }
 
   // Guardrail 1: Diet
@@ -239,7 +359,20 @@ export async function updateCartItem(user, dishId, quantity) {
     throw new Error(`Dish ${dishId} is not in your cart.`);
   }
 
+  // Re-verify M5 guardrails against live DB dish & restaurant before mutating quantity
+  const dish = await Dish.findOne({ id: dishId }).lean();
+  if (!dish) throw new Error(`DISH_UNAVAILABLE: Dish ${dishId} is no longer available.`);
+  const restaurant = await Restaurant.findOne({ id: dish.restaurant_id }).lean();
+  if (!restaurant || restaurant.is_open !== true) {
+    throw new Error(`RESTAURANT_CLOSED: Restaurant "${restaurant?.name || dish.restaurant_id}" is currently closed.`);
+  }
+  const dietError = checkDietViolation(user.diet, dish);
+  if (dietError) throw new Error(`DIET_VIOLATION: ${dietError}`);
+  const allergenError = checkAllergenViolation(user.allergens || [], dish);
+  if (allergenError) throw new Error(`ALLERGEN_VIOLATION: ${allergenError}`);
+
   existing.quantity = qty;
+  existing.price = dish.price;
   cart.pending_confirmation = undefined;
   await cart.save();
 
@@ -297,38 +430,51 @@ export async function previewOrder(user) {
     throw new Error("Cart is empty. Add items before previewing an order.");
   }
 
-  const restaurant = await Restaurant.findOne({ id: cart.restaurant_id }).lean();
-  if (!restaurant || !restaurant.is_open) {
-    throw new Error(`Restaurant "${restaurant?.name}" is closed.`);
-  }
-
-  const dishIds = cart.items.map((i) => i.dish_id);
-  const dishes = await Dish.find({ id: { $in: dishIds } }).lean();
+  const { restaurant, dishes, dishById, liveTotal } = await assertCartSafeForUser(user, cart);
   const eta_minutes = calcOrderEta(user, restaurant, cart.items, dishes);
-  const total = cart.items.reduce((sum, i) => sum + i.price * i.quantity, 0);
+  const total = liveTotal;
 
   const confirmation_id = `CONF_${crypto.randomBytes(6).toString("hex")}`;
-  const requires_high_value_confirm = total > 2000;
+  const requires_high_value_confirm = total > HIGH_VALUE_THRESHOLD;
+  const userBudget = Number(user.budget) || 0;
+  const exceeds_budget = userBudget > 0 && total > userBudget;
 
   cart.pending_confirmation = {
     id: confirmation_id,
-    cart_hash: hashCart(cart.items),
+    cart_hash: hashCart(cart.items, dishById),
+    total,
     expires_at: new Date(Date.now() + 5 * 60 * 1000), // 5-minute TTL
     requires_high_value_confirm,
+    high_value_prompted_at: undefined,
   };
   await cart.save();
 
+  const warnings = [];
+  if (requires_high_value_confirm) {
+    warnings.push(
+      `Order total ₹${total} exceeds ₹${HIGH_VALUE_THRESHOLD.toLocaleString("en-IN")}. Explicit high-value confirmation is required before placing.`
+    );
+  }
+  if (exceeds_budget) {
+    warnings.push(`Order total ₹${total} exceeds your default budget of ₹${userBudget}.`);
+  }
+
   return {
     confirmation_id,
-    restaurant_name: restaurant.name,
-    items: cart.items,
+    restaurant_name: sanitizeUntrustedText(restaurant.name, { maxLength: 120 }).text,
+    items: cart.items.map((i) => ({
+      ...i,
+      price: dishById.get(i.dish_id)?.price ?? i.price,
+      name: sanitizeUntrustedText(dishById.get(i.dish_id)?.name ?? i.name, { maxLength: 140 }).text,
+    })),
     total,
+    budget: userBudget,
+    exceeds_budget,
     eta_minutes,
     delivery_address: user.address,
+    high_value_threshold: HIGH_VALUE_THRESHOLD,
     requires_high_value_confirm,
-    warning: requires_high_value_confirm
-      ? "Order total exceeds ₹2,000. Explicit high-value confirmation is required before placing."
-      : null,
+    warning: warnings.length > 0 ? warnings.join(" ") : null,
   };
 }
 
@@ -348,29 +494,39 @@ export async function placeOrder(user, confirmationId, highValueConfirmed = fals
   if (new Date() > new Date(pending.expires_at)) {
     throw new Error("EXPIRED_CONFIRMATION_ID: Preview expired. Call preview_order again.");
   }
-  if (pending.cart_hash !== hashCart(cart.items)) {
-    throw new Error("CART_MODIFIED: Cart changed after preview. Call preview_order again.");
-  }
-  if (pending.requires_high_value_confirm && !highValueConfirmed) {
-    throw new Error("HIGH_VALUE_CONFIRM_REQUIRED: Order exceeds ₹2,000. Confirm explicitly with high_value_confirmed=true.");
+
+  // Re-verify open restaurant, diet, allergens, and live prices right before ordering
+  const { restaurant, dishes, dishById, liveTotal } = await assertCartSafeForUser(user, cart);
+
+  if (pending.cart_hash !== hashCart(cart.items, dishById)) {
+    throw new Error("CART_MODIFIED: Cart or prices changed after preview. Call preview_order again.");
   }
 
-  const restaurant = await Restaurant.findOne({ id: cart.restaurant_id }).lean();
-  if (!restaurant || !restaurant.is_open) throw new Error("Restaurant is closed.");
+  const highValueError = checkHighValueOrder(liveTotal, highValueConfirmed);
+  if (highValueError) {
+    cart.pending_confirmation.high_value_prompted_at = new Date();
+    await cart.save();
+    throw new Error(`HIGH_VALUE_CONFIRM_REQUIRED: ${highValueError}`);
+  }
 
-  const dishIds = cart.items.map((i) => i.dish_id);
-  const dishes = await Dish.find({ id: { $in: dishIds } }).lean();
   const eta_minutes = calcOrderEta(user, restaurant, cart.items, dishes);
-
-  const total = cart.items.reduce((sum, i) => sum + i.price * i.quantity, 0);
+  const total = liveTotal;
+  const placedAt = new Date();
   const order = await Order.create({
     user_id: user._id,
     restaurant_id: restaurant.id,
-    restaurant_name: restaurant.name,
-    items: cart.items,
+    restaurant_name: sanitizeUntrustedText(restaurant.name, { maxLength: 120 }).text,
+    items: cart.items.map((i) => ({
+      ...i,
+      price: dishById.get(i.dish_id)?.price ?? i.price,
+      name: sanitizeUntrustedText(dishById.get(i.dish_id)?.name ?? i.name, { maxLength: 140 }).text,
+    })),
     total,
     eta_minutes,
     delivery_address: user.address,
+    status: "PLACED",
+    placed_at: placedAt,
+    status_history: [{ status: "PLACED", timestamp: placedAt }],
   });
 
   // Clear cart after placing order
@@ -381,7 +537,9 @@ export async function placeOrder(user, confirmationId, highValueConfirmed = fals
 
   return {
     order_id: order._id.toString(),
-    status: computeOrderStatus(order),
+    status: order.status,
+    placed_at: order.placed_at,
+    status_history: order.status_history,
     restaurant_name: order.restaurant_name,
     total: order.total,
     eta_minutes: order.eta_minutes,
@@ -391,10 +549,15 @@ export async function placeOrder(user, confirmationId, highValueConfirmed = fals
 
 // 6b. List Orders
 export async function listOrders(user) {
-  const orders = await Order.find({ user_id: user._id }).sort({ createdAt: -1 }).lean();
+  const orders = await Order.find({ user_id: user._id }).sort({ createdAt: -1 });
+  for (const order of orders) {
+    await syncOrderStatus(order);
+  }
   return orders.map((order) => ({
     order_id: order._id.toString(),
-    status: computeOrderStatus(order),
+    status: order.status,
+    placed_at: order.placed_at,
+    status_history: order.status_history,
     restaurant_id: order.restaurant_id,
     restaurant_name: order.restaurant_name,
     items: order.items,
@@ -408,11 +571,14 @@ export async function listOrders(user) {
 // 7. Track Order
 export async function trackOrder(user, orderId) {
   if (!mongoose.Types.ObjectId.isValid(orderId)) throw new Error("Order not found");
-  const order = await Order.findOne({ _id: orderId, user_id: user._id }).lean();
+  const order = await Order.findOne({ _id: orderId, user_id: user._id });
   if (!order) throw new Error("Order not found");
+  await syncOrderStatus(order);
   return {
     order_id: order._id.toString(),
-    status: computeOrderStatus(order),
+    status: order.status,
+    placed_at: order.placed_at,
+    status_history: order.status_history,
     restaurant_name: order.restaurant_name,
     items: order.items,
     total: order.total,
@@ -427,14 +593,22 @@ export async function cancelOrder(user, orderId) {
   const order = await Order.findOne({ _id: orderId, user_id: user._id });
   if (!order) throw new Error("Order not found");
 
-  const status = computeOrderStatus(order);
-  if (["OUT_FOR_DELIVERY", "DELIVERED", "CANCELLED"].includes(status)) {
-    throw new Error(`Cannot cancel order in status: ${status}`);
+  await syncOrderStatus(order);
+  if (!["PLACED", "ACCEPTED"].includes(order.status)) {
+    throw new Error(`CANNOT_CANCEL: Order is already ${order.status}.`);
   }
 
+  order.status = "CANCELLED";
   order.cancelled = true;
+  if (!Array.isArray(order.status_history)) order.status_history = [];
+  order.status_history.push({ status: "CANCELLED", timestamp: new Date() });
   await order.save();
-  return { order_id: order._id.toString(), status: "CANCELLED" };
+
+  return {
+    order_id: order._id.toString(),
+    status: order.status,
+    status_history: order.status_history,
+  };
 }
 
 

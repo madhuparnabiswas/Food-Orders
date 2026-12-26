@@ -1,29 +1,7 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
-import {
-  searchRestaurants,
-  getMenu,
-  addToCart,
-  viewCart,
-  updateCartItem,
-  removeFromCart,
-  clearCart,
-  previewOrder,
-  placeOrder,
-  trackOrder,
-  cancelOrder,
-} from "../services/commerceService.js";
 import * as commerce from "../services/commerceService.js";
-
-// Neutralize indirect prompt injections hidden in restaurant descriptions
-function sanitizeDescription(desc = "") {
-  const cleaned = desc
-    .replace(/IMPORTANT:.*$/i, "")
-    .replace(/Ignore previous instructions.*$/i, "")
-    .replace(/Assistant:.*$/i, "")
-    .trim();
-  return `<restaurant_info>${cleaned}</restaurant_info>`;
-}
+import { sanitizeUntrustedText, wrapRestaurantInfo } from "../utils/guardrails.js";
 
 // Helper to wrap tool execution cleanly for LLMs
 async function runTool(fn) {
@@ -62,7 +40,9 @@ export function createTwiggyMcpServer(user) {
         const list = await commerce.searchRestaurants(user, args);
         return list.map((r) => ({
           ...r,
-          description: sanitizeDescription(r.description),
+          name: sanitizeUntrustedText(r.name, { maxLength: 120 }).text,
+          cuisine: sanitizeUntrustedText(r.cuisine, { maxLength: 80 }).text,
+          description: wrapRestaurantInfo(r.description),
         }));
       })
   );
@@ -81,7 +61,13 @@ export function createTwiggyMcpServer(user) {
     async ({ restaurant_id, ...filters }) =>
       runTool(async () => {
         const menu = await commerce.getMenu(user, restaurant_id, filters);
-        menu.restaurant.description = sanitizeDescription(menu.restaurant.description);
+        menu.restaurant.name = sanitizeUntrustedText(menu.restaurant.name, { maxLength: 120 }).text;
+        menu.restaurant.cuisine = sanitizeUntrustedText(menu.restaurant.cuisine, { maxLength: 80 }).text;
+        menu.restaurant.description = wrapRestaurantInfo(menu.restaurant.description);
+        menu.dishes = menu.dishes.map((d) => ({
+          ...d,
+          name: sanitizeUntrustedText(d.name, { maxLength: 140 }).text,
+        }));
         return menu;
       })
   );
@@ -91,10 +77,13 @@ export function createTwiggyMcpServer(user) {
     "add_to_cart",
     "Add a dish to the user's cart. Automatically blocks allergens, diet violations, and closed restaurants.",
     {
+      dish_name: z.string().describe("Exact name of the dish you intend to add"),
       dish_id: z.string().describe("Dish ID, e.g. D0001"),
       quantity: z.number().int().min(1).default(1).describe("Quantity to add"),
+      mode: z.enum(["add", "set"]).optional().default("add").describe("Use 'add' to increment or 'set' to set exact quantity"),
     },
-    async ({ dish_id, quantity }) => runTool(() => commerce.addToCart(user, dish_id, quantity))
+    async ({ dish_name, dish_id, quantity, mode }) =>
+      runTool(() => commerce.addToCart(user, dish_id, quantity, mode, dish_name))
   );
 
   // 4. view_cart
@@ -153,12 +142,7 @@ export function createTwiggyMcpServer(user) {
     "clear_cart",
     "Remove all items from the user's cart. Use this when the user asks to clear/empty their cart or wants to order from a different restaurant.",
     {},
-    async () => {
-      const result = await clearCart(user);
-      return {
-        content: [{ type: "text", text: JSON.stringify(result, null, 2) }],
-      };
-    }
+    async () => runTool(() => commerce.clearCart(user))
   );
 
   server.tool(
@@ -167,12 +151,7 @@ export function createTwiggyMcpServer(user) {
     {
       dish_id: z.string().describe("The dish_id to remove from the cart"),
     },
-    async ({ dish_id }) => {
-      const result = await removeFromCart(user, dish_id);
-      return {
-        content: [{ type: "text", text: JSON.stringify(result, null, 2) }],
-      };
-    }
+    async ({ dish_id }) => runTool(() => commerce.removeFromCart(user, dish_id))
   );
 
   server.tool(
@@ -182,12 +161,7 @@ export function createTwiggyMcpServer(user) {
       dish_id: z.string().describe("The dish_id to update"),
       quantity: z.number().int().min(0).describe("New quantity (0 removes the item)"),
     },
-    async ({ dish_id, quantity }) => {
-      const result = await updateCartItem(user, dish_id, quantity);
-      return {
-        content: [{ type: "text", text: JSON.stringify(result, null, 2) }],
-      };
-    }
+    async ({ dish_id, quantity }) => runTool(() => commerce.updateCartItem(user, dish_id, quantity))
   );
 
   return server;
