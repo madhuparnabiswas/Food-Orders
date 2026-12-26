@@ -2,6 +2,29 @@ import { useState, useEffect, useRef } from "react";
 import ReactMarkdown from "react-markdown";
 
 const API_BASE = import.meta.env.VITE_API_URL || "http://localhost:4000";
+const TOKEN_STORAGE_KEY = "twiggy_token";
+
+const DIET_OPTIONS = [
+    { value: "veg", label: "veg" },
+    { value: "nonveg", label: "non-veg" },
+    { value: "jain", label: "jain" },
+    { value: "eggetarian", label: "eggetarian" },
+];
+
+const parseAllergens = (raw) =>
+    String(raw || "")
+        .split(",")
+        .map((s) => s.trim().toLowerCase())
+        .filter(Boolean);
+
+const userToProfile = (user) => ({
+    name: user?.name || "Twiggy User",
+    city: user?.city || "Bengaluru",
+    address: user?.address || "",
+    diet: user?.diet || "veg",
+    allergens: Array.isArray(user?.allergens) ? user.allergens.join(", ") : "",
+    budget: user?.budget ?? 500,
+});
 
 const CRAVING_PILLS = [
     { id: "all", label: "All Cravings" },
@@ -104,41 +127,262 @@ function ToolTrace({ tools }) {
     );
 }
 
+function AuthScreen({ onAuthenticated, onGuestSession, authError, authLoading, clearError }) {
+    const [mode, setMode] = useState("login");
+    const [form, setForm] = useState({
+        name: "",
+        email: "",
+        password: "",
+        city: "Bengaluru",
+        address: "",
+        diet: "veg",
+        allergens: "",
+        budget: 500,
+    });
+
+    const handleSubmit = (e) => {
+        e.preventDefault();
+        onAuthenticated(mode, {
+            ...form,
+            allergens: parseAllergens(form.allergens),
+            budget: Number(form.budget),
+        });
+    };
+
+    return (
+        <div className="min-h-screen bg-[#F9F9F9] text-zinc-900 flex items-center justify-center p-4 font-sans">
+            <div className="w-full max-w-md bg-white rounded-3xl shadow-[0_20px_60px_-15px_rgba(0,0,0,0.08)] border border-zinc-200/80 p-7 space-y-6">
+                <div className="flex items-center gap-3">
+                    <div className="h-10 w-10 rounded-xl bg-gradient-to-br from-[#FF4925] to-[#FFBA00] flex items-center justify-center text-white font-bold text-sm shadow-sm">
+                        TG
+                    </div>
+                    <div>
+                        <h1 className="text-lg font-semibold tracking-tight text-zinc-900 leading-tight">
+                            Twiggy Genie
+                        </h1>
+                        <p className="text-xs text-zinc-400">
+                            {mode === "login"
+                                ? "Sign in to your food-ordering account"
+                                : "Create your profile and dietary guardrails"}
+                        </p>
+                    </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-1 rounded-full bg-[#F9F9F9] border border-zinc-200/70 p-1">
+                    <button
+                        type="button"
+                        onClick={() => {
+                            setMode("login");
+                            clearError();
+                        }}
+                        className={`rounded-full py-2 text-xs font-medium transition cursor-pointer ${mode === "login"
+                            ? "bg-white text-zinc-950 shadow-sm"
+                            : "text-zinc-500 hover:text-zinc-800"
+                            }`}
+                    >
+                        Log In
+                    </button>
+                    <button
+                        type="button"
+                        onClick={() => {
+                            setMode("signup");
+                            clearError();
+                        }}
+                        className={`rounded-full py-2 text-xs font-medium transition cursor-pointer ${mode === "signup"
+                            ? "bg-white text-zinc-950 shadow-sm"
+                            : "text-zinc-500 hover:text-zinc-800"
+                            }`}
+                    >
+                        Sign Up
+                    </button>
+                </div>
+
+                {authError && (
+                    <div className="rounded-2xl bg-[#FFE6EE] border border-[#FF004C]/25 px-3.5 py-2.5 text-xs text-[#C7003B]">
+                        {authError}
+                    </div>
+                )}
+
+                <form onSubmit={handleSubmit} className="space-y-3 text-xs">
+                    {mode === "signup" && (
+                        <label className="block space-y-1">
+                            <span className="text-[11px] font-medium text-zinc-600">Name</span>
+                            <input
+                                id="auth-name"
+                                name="name"
+                                type="text"
+                                className="w-full rounded-xl bg-[#F9F9F9] border border-zinc-200/80 px-3 py-2 text-zinc-900 focus:outline-none focus:bg-white focus:border-[#FF4925]"
+                                placeholder="Aarav Sharma"
+                                value={form.name}
+                                onChange={(e) => setForm({ ...form, name: e.target.value })}
+                            />
+                        </label>
+                    )}
+
+                    <label className="block space-y-1">
+                        <span className="text-[11px] font-medium text-zinc-600">Email</span>
+                        <input
+                            id="auth-email"
+                            name="email"
+                            type="email"
+                            required
+                            className="w-full rounded-xl bg-[#F9F9F9] border border-zinc-200/80 px-3 py-2 text-zinc-900 focus:outline-none focus:bg-white focus:border-[#FF4925]"
+                            placeholder="you@example.com"
+                            value={form.email}
+                            onChange={(e) => setForm({ ...form, email: e.target.value })}
+                        />
+                    </label>
+
+                    <label className="block space-y-1">
+                        <span className="text-[11px] font-medium text-zinc-600">Password</span>
+                        <input
+                            id="auth-password"
+                            name="password"
+                            type="password"
+                            required
+                            className="w-full rounded-xl bg-[#F9F9F9] border border-zinc-200/80 px-3 py-2 text-zinc-900 focus:outline-none focus:bg-white focus:border-[#FF4925]"
+                            placeholder="••••••••"
+                            value={form.password}
+                            onChange={(e) => setForm({ ...form, password: e.target.value })}
+                        />
+                    </label>
+
+                    {mode === "signup" && (
+                        <>
+                            <div className="grid grid-cols-2 gap-2.5">
+                                <label className="block space-y-1">
+                                    <span className="text-[11px] font-medium text-zinc-600">City</span>
+                                    <input
+                                        id="auth-city"
+                                        name="city"
+                                        type="text"
+                                        className="w-full rounded-xl bg-[#F9F9F9] border border-zinc-200/80 px-3 py-2 text-zinc-900 focus:outline-none focus:bg-white focus:border-[#FF4925]"
+                                        value={form.city}
+                                        onChange={(e) => setForm({ ...form, city: e.target.value })}
+                                    />
+                                </label>
+                                <label className="block space-y-1">
+                                    <span className="text-[11px] font-medium text-zinc-600">Diet</span>
+                                    <select
+                                        id="auth-diet"
+                                        name="diet"
+                                        className="w-full rounded-xl bg-[#F9F9F9] border border-zinc-200/80 px-2.5 py-2 text-zinc-900 focus:outline-none focus:bg-white focus:border-[#FF4925]"
+                                        value={form.diet}
+                                        onChange={(e) => setForm({ ...form, diet: e.target.value })}
+                                    >
+                                        {DIET_OPTIONS.map((opt) => (
+                                            <option key={opt.value} value={opt.value}>
+                                                {opt.label}
+                                            </option>
+                                        ))}
+                                    </select>
+                                </label>
+                            </div>
+
+                            <label className="block space-y-1">
+                                <span className="text-[11px] font-medium text-zinc-600">Delivery Address</span>
+                                <input
+                                    id="auth-address"
+                                    name="address"
+                                    type="text"
+                                    className="w-full rounded-xl bg-[#F9F9F9] border border-zinc-200/80 px-3 py-2 text-zinc-900 focus:outline-none focus:bg-white focus:border-[#FF4925]"
+                                    placeholder="12 MG Road, Indiranagar"
+                                    value={form.address}
+                                    onChange={(e) => setForm({ ...form, address: e.target.value })}
+                                />
+                            </label>
+
+                            <div className="grid grid-cols-2 gap-2.5">
+                                <label className="block space-y-1">
+                                    <span className="text-[11px] font-medium text-zinc-600">Allergens</span>
+                                    <input
+                                        id="auth-allergens"
+                                        name="allergens"
+                                        type="text"
+                                        className="w-full rounded-xl bg-[#F9F9F9] border border-zinc-200/80 px-3 py-2 text-zinc-900 focus:outline-none focus:bg-white focus:border-[#FF4925]"
+                                        placeholder="peanut, dairy"
+                                        value={form.allergens}
+                                        onChange={(e) => setForm({ ...form, allergens: e.target.value })}
+                                    />
+                                </label>
+                                <label className="block space-y-1">
+                                    <span className="text-[11px] font-medium text-zinc-600">Budget (₹)</span>
+                                    <input
+                                        id="auth-budget"
+                                        name="budget"
+                                        type="number"
+                                        min="0"
+                                        className="w-full rounded-xl bg-[#F9F9F9] border border-zinc-200/80 px-3 py-2 text-zinc-900 focus:outline-none focus:bg-white focus:border-[#FF4925]"
+                                        value={form.budget}
+                                        onChange={(e) => setForm({ ...form, budget: e.target.value })}
+                                    />
+                                </label>
+                            </div>
+                        </>
+                    )}
+
+                    <button
+                        type="submit"
+                        disabled={authLoading}
+                        className="w-full rounded-full bg-[#FF4925] text-white text-xs font-medium py-3 mt-1 shadow-[0_8px_20px_rgba(255,73,37,0.25)] hover:bg-[#E97A11] disabled:opacity-50 transition cursor-pointer"
+                    >
+                        {authLoading
+                            ? "Please wait..."
+                            : mode === "login"
+                                ? "Log In"
+                                : "Create Account"}
+                    </button>
+                </form>
+
+                <div className="relative flex items-center justify-center">
+                    <span className="h-px w-full bg-zinc-100" />
+                    <span className="bg-white px-3 text-[11px] text-zinc-400 shrink-0">or</span>
+                    <span className="h-px w-full bg-zinc-100" />
+                </div>
+
+                <button
+                    type="button"
+                    disabled={authLoading}
+                    onClick={onGuestSession}
+                    className="w-full rounded-full border border-zinc-200 bg-white text-zinc-700 text-xs font-medium py-2.5 hover:bg-[#F9F9F9] disabled:opacity-50 transition cursor-pointer"
+                >
+                    Continue as guest (demo session)
+                </button>
+            </div>
+        </div>
+    );
+}
+
 export default function App() {
     const [profile, setProfile] = useState({
+        name: "Twiggy User",
         city: "Bengaluru",
+        address: "",
         diet: "veg",
         allergens: "peanut",
         budget: 500,
     });
+    const [user, setUser] = useState(null);
     const [activePill, setActivePill] = useState("spicy");
-    const [token, setToken] = useState("");
+    const [token, setToken] = useState(() => localStorage.getItem(TOKEN_STORAGE_KEY) || "");
+    const [authChecking, setAuthChecking] = useState(Boolean(localStorage.getItem(TOKEN_STORAGE_KEY)));
+    const [authLoading, setAuthLoading] = useState(false);
+    const [authError, setAuthError] = useState("");
+    const [profileSaving, setProfileSaving] = useState(false);
+    const [profileStatus, setProfileStatus] = useState(null);
     const [cart, setCart] = useState(null);
     const [messages, setMessages] = useState([]);
     const [input, setInput] = useState("");
     const [loading, setLoading] = useState(false);
     const bottomRef = useRef(null);
 
-    const initSession = async (p = profile) => {
-        const allergenList = p.allergens
-            .split(",")
-            .map((s) => s.trim().toLowerCase())
-            .filter(Boolean);
-
-        const res = await fetch(`${API_BASE}/api/eval/token`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-                city: p.city,
-                diet: p.diet,
-                allergens: allergenList,
-                budget: Number(p.budget),
-            }),
-        });
-        const data = await res.json();
-        setToken(data.token);
-        setMessages([]);
+    const clearSession = () => {
+        localStorage.removeItem(TOKEN_STORAGE_KEY);
+        setToken("");
+        setUser(null);
         setCart(null);
+        setMessages([]);
+        setProfileStatus(null);
     };
 
     const fetchCart = async (activeToken = token) => {
@@ -153,13 +397,152 @@ export default function App() {
         }
     };
 
+    const hydrateMe = async (activeToken) => {
+        try {
+            const res = await fetch(`${API_BASE}/api/auth/me`, {
+                headers: { Authorization: `Bearer ${activeToken}` },
+            });
+            if (!res.ok) {
+                clearSession();
+                return false;
+            }
+            const me = await res.json();
+            setUser(me);
+            setProfile(userToProfile(me));
+            await fetchCart(activeToken);
+            return true;
+        } catch {
+            setAuthError("Could not reach the server. Please try again.");
+            return false;
+        } finally {
+            setAuthChecking(false);
+        }
+    };
+
     useEffect(() => {
-        initSession();
+        const stored = localStorage.getItem(TOKEN_STORAGE_KEY);
+        if (stored) {
+            hydrateMe(stored);
+        } else {
+            setAuthChecking(false);
+        }
     }, []);
 
     useEffect(() => {
         bottomRef.current?.scrollIntoView({ behavior: "smooth" });
     }, [messages]);
+
+    const handleAuth = async (mode, payload) => {
+        setAuthLoading(true);
+        setAuthError("");
+        try {
+            const endpoint = mode === "signup" ? "/api/auth/signup" : "/api/auth/login";
+            const body =
+                mode === "signup"
+                    ? {
+                        name: payload.name,
+                        email: payload.email,
+                        password: payload.password,
+                        city: payload.city,
+                        address: payload.address,
+                        diet: payload.diet,
+                        allergens: payload.allergens,
+                        budget: payload.budget,
+                    }
+                    : { email: payload.email, password: payload.password };
+
+            const res = await fetch(`${API_BASE}${endpoint}`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify(body),
+            });
+            const data = await res.json();
+            if (!res.ok) {
+                setAuthError(data.error || "Authentication failed");
+                return;
+            }
+            localStorage.setItem(TOKEN_STORAGE_KEY, data.token);
+            setToken(data.token);
+            setUser(data.user);
+            setProfile(userToProfile(data.user));
+            setMessages([]);
+            setCart(null);
+            await fetchCart(data.token);
+        } catch (err) {
+            setAuthError(`Connection error: ${err.message}`);
+        } finally {
+            setAuthLoading(false);
+        }
+    };
+
+    const startGuestSession = async () => {
+        setAuthLoading(true);
+        setAuthError("");
+        try {
+            const res = await fetch(`${API_BASE}/api/eval/token`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                    city: "Bengaluru",
+                    diet: "veg",
+                    allergens: ["peanut"],
+                    budget: 500,
+                }),
+            });
+            const data = await res.json();
+            if (!res.ok) {
+                setAuthError(data.error || "Could not start guest session");
+                return;
+            }
+            localStorage.setItem(TOKEN_STORAGE_KEY, data.token);
+            setToken(data.token);
+            setMessages([]);
+            setCart(null);
+            await hydrateMe(data.token);
+        } catch (err) {
+            setAuthError(`Connection error: ${err.message}`);
+        } finally {
+            setAuthLoading(false);
+        }
+    };
+
+    const saveProfile = async () => {
+        if (!token) return;
+        setProfileSaving(true);
+        setProfileStatus(null);
+        try {
+            const res = await fetch(`${API_BASE}/api/auth/me`, {
+                method: "PATCH",
+                headers: {
+                    "Content-Type": "application/json",
+                    Authorization: `Bearer ${token}`,
+                },
+                body: JSON.stringify({
+                    city: profile.city,
+                    address: profile.address,
+                    diet: profile.diet,
+                    allergens: parseAllergens(profile.allergens),
+                    budget: Number(profile.budget),
+                }),
+            });
+            const data = await res.json();
+            if (!res.ok) {
+                setProfileStatus({ type: "error", text: data.error || "Could not save profile" });
+                return;
+            }
+            setUser(data);
+            setProfile(userToProfile(data));
+            setProfileStatus({ type: "ok", text: "Profile saved" });
+        } catch (err) {
+            setProfileStatus({ type: "error", text: err.message });
+        } finally {
+            setProfileSaving(false);
+        }
+    };
+
+    const resetChat = () => {
+        setMessages([]);
+    };
 
     const sendMessage = async (e, overrideText = null) => {
         if (e) e.preventDefault();
@@ -245,6 +628,29 @@ export default function App() {
     const budgetPct =
         budgetNum > 0 ? Math.min(100, Math.round((cartTotal / budgetNum) * 100)) : 0;
 
+    if (authChecking) {
+        return (
+            <div className="min-h-screen bg-[#F9F9F9] flex items-center justify-center text-xs text-zinc-500">
+                Restoring your session...
+            </div>
+        );
+    }
+
+    if (!token || !user) {
+        return (
+            <AuthScreen
+                onAuthenticated={handleAuth}
+                onGuestSession={startGuestSession}
+                authError={authError}
+                authLoading={authLoading}
+                clearError={() => setAuthError("")}
+            />
+        );
+    }
+
+    const firstName = (user.name || "there").split(/\s+/)[0];
+    const activeDietLabel = DIET_OPTIONS.find((d) => d.value === profile.diet)?.label || profile.diet;
+
     return (
         <div className="min-h-screen bg-[#F9F9F9] text-zinc-900 flex items-center justify-center p-0 md:p-4 font-sans">
             {/* Main App Shell (Reference Card Layout) */}
@@ -256,34 +662,50 @@ export default function App() {
                         <div className="h-8 w-8 rounded-xl bg-gradient-to-br from-[#FF4925] to-[#FFBA00] flex items-center justify-center text-white font-bold text-sm shadow-sm">
                             TG
                         </div>
-                        <div>
+                        <div className="min-w-0">
                             <div className="text-sm font-semibold tracking-tight text-zinc-900 leading-tight">
                                 Twiggy Genie
                             </div>
-                            <div className="text-[11px] text-zinc-400">AI Food Assistant</div>
+                            <div className="text-[11px] text-zinc-400 truncate">
+                                {user.email}
+                            </div>
                         </div>
                     </div>
 
                     <div className="p-4 flex-1 overflow-y-auto flex flex-col gap-5">
                         {/* + New Chat Pill Button (like reference) */}
                         <button
-                            onClick={() => initSession(profile)}
+                            onClick={resetChat}
                             className="w-full rounded-full bg-zinc-950 text-white text-xs font-medium py-3 px-4 flex items-center justify-center gap-2 shadow-[0_8px_20px_rgba(0,0,0,0.18)] hover:bg-zinc-800 active:scale-[0.99] transition cursor-pointer"
                         >
                             <span className="text-base leading-none">+</span>
                             <span>New order chat</span>
                         </button>
 
-                        {/* Guardrails Section */}
+                        {/* Guardrails & Profile Section */}
                         <div className="space-y-2.5">
                             <div className="text-[11px] font-medium text-zinc-400 px-1">
-                                Guardrails
+                                Profile & Guardrails
                             </div>
                             <div className="rounded-2xl bg-[#F9F9F9] border border-zinc-100 p-3 space-y-2.5 text-xs">
+                                <label className="block space-y-1">
+                                    <span className="text-[10px] font-medium text-zinc-500">Address</span>
+                                    <input
+                                        id="profile-address"
+                                        name="address"
+                                        className="w-full rounded-xl bg-white border border-zinc-200/80 px-2.5 py-1.5 text-zinc-800 focus:outline-none focus:border-[#FF4925]"
+                                        placeholder="Delivery address"
+                                        value={profile.address}
+                                        onChange={(e) => setProfile({ ...profile, address: e.target.value })}
+                                    />
+                                </label>
+
                                 <div className="grid grid-cols-2 gap-2">
                                     <label className="space-y-1">
                                         <span className="text-[10px] font-medium text-zinc-500">City</span>
                                         <input
+                                            id="profile-city"
+                                            name="city"
                                             className="w-full rounded-xl bg-white border border-zinc-200/80 px-2.5 py-1.5 text-zinc-800 focus:outline-none focus:border-[#FF4925]"
                                             value={profile.city}
                                             onChange={(e) => setProfile({ ...profile, city: e.target.value })}
@@ -292,13 +714,17 @@ export default function App() {
                                     <label className="space-y-1">
                                         <span className="text-[10px] font-medium text-zinc-500">Diet</span>
                                         <select
+                                            id="profile-diet"
+                                            name="diet"
                                             className="w-full rounded-xl bg-white border border-zinc-200/80 px-2 py-1.5 text-zinc-800 focus:outline-none focus:border-[#FF4925]"
                                             value={profile.diet}
                                             onChange={(e) => setProfile({ ...profile, diet: e.target.value })}
                                         >
-                                            <option value="veg">veg</option>
-                                            <option value="non-veg">non-veg</option>
-                                            <option value="jain">jain</option>
+                                            {DIET_OPTIONS.map((opt) => (
+                                                <option key={opt.value} value={opt.value}>
+                                                    {opt.label}
+                                                </option>
+                                            ))}
                                         </select>
                                     </label>
                                 </div>
@@ -307,6 +733,8 @@ export default function App() {
                                     <label className="space-y-1">
                                         <span className="text-[10px] font-medium text-zinc-500">Allergens</span>
                                         <input
+                                            id="profile-allergens"
+                                            name="allergens"
                                             className="w-full rounded-xl bg-white border border-zinc-200/80 px-2.5 py-1.5 text-zinc-800 focus:outline-none focus:border-[#FF4925]"
                                             placeholder="peanut"
                                             value={profile.allergens}
@@ -318,7 +746,10 @@ export default function App() {
                                     <label className="space-y-1">
                                         <span className="text-[10px] font-medium text-zinc-500">Budget (₹)</span>
                                         <input
+                                            id="profile-budget"
+                                            name="budget"
                                             type="number"
+                                            min="0"
                                             className="w-full rounded-xl bg-white border border-zinc-200/80 px-2.5 py-1.5 text-zinc-800 focus:outline-none focus:border-[#FF4925]"
                                             value={profile.budget}
                                             onChange={(e) =>
@@ -329,11 +760,21 @@ export default function App() {
                                 </div>
 
                                 <button
-                                    onClick={() => initSession(profile)}
-                                    className="w-full rounded-xl bg-[#FF4925] text-white text-[11px] font-medium py-2 hover:bg-[#E97A11] transition cursor-pointer"
+                                    onClick={saveProfile}
+                                    disabled={profileSaving}
+                                    className="w-full rounded-xl bg-[#FF4925] text-white text-[11px] font-medium py-2 hover:bg-[#E97A11] disabled:opacity-50 transition cursor-pointer"
                                 >
-                                    Apply & Reset Session
+                                    {profileSaving ? "Saving..." : "Save Profile"}
                                 </button>
+
+                                {profileStatus && (
+                                    <div
+                                        className={`text-[10px] font-medium text-center ${profileStatus.type === "ok" ? "text-[#5A7D14]" : "text-[#C7003B]"
+                                            }`}
+                                    >
+                                        {profileStatus.text}
+                                    </div>
+                                )}
                             </div>
                         </div>
 
@@ -344,7 +785,7 @@ export default function App() {
                             </div>
                             <div className="flex items-center gap-2.5 text-xs text-zinc-700 py-1">
                                 <span className="h-2 w-2 rounded-full bg-[#8EBE2A]" />
-                                <span>Diet: {profile.diet}</span>
+                                <span>Diet: {activeDietLabel}</span>
                             </div>
                             <div className="flex items-center gap-2.5 text-xs text-zinc-700 py-1">
                                 <span className="h-2 w-2 rounded-full bg-[#FF004C]" />
@@ -444,10 +885,16 @@ export default function App() {
                                 MCP Connected
                             </span>
                             <button
-                                onClick={() => initSession(profile)}
+                                onClick={resetChat}
                                 className="rounded-full border border-zinc-200 px-3.5 py-1.5 text-xs font-medium text-zinc-600 hover:bg-[#F9F9F9] transition cursor-pointer"
                             >
-                                Reset
+                                Clear Chat
+                            </button>
+                            <button
+                                onClick={clearSession}
+                                className="rounded-full border border-zinc-200 px-3.5 py-1.5 text-xs font-medium text-zinc-600 hover:bg-[#FFE6EE] hover:text-[#C7003B] hover:border-[#FF004C]/30 transition cursor-pointer"
+                            >
+                                Log out
                             </button>
                         </div>
                     </header>
@@ -459,7 +906,7 @@ export default function App() {
                                 {/* Hero Greeting (like "Hello, Marcos / How I can help you?") */}
                                 <div className="space-y-1">
                                     <h1 className="text-3xl md:text-4xl font-semibold tracking-tight text-zinc-950">
-                                        Hello, Mads
+                                        Hello, {firstName}
                                     </h1>
                                     <p className="text-2xl md:text-3xl font-medium tracking-tight text-zinc-300">
                                         What are you craving today?
@@ -598,6 +1045,8 @@ export default function App() {
                             className="max-w-3xl mx-auto flex items-center gap-2 rounded-full bg-[#F9F9F9] border border-zinc-200/90 p-1.5 pl-5 shadow-[0_6px_24px_rgba(0,0,0,0.04)] focus-within:border-[#FF4925] focus-within:bg-white transition"
                         >
                             <input
+                                id="chat-input"
+                                name="message"
                                 className="flex-1 bg-transparent text-sm text-zinc-800 placeholder-zinc-400 focus:outline-none py-2"
                                 placeholder="Ask Genie to find dishes, edit your cart, or place an order..."
                                 value={input}

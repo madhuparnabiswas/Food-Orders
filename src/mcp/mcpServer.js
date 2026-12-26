@@ -1,5 +1,18 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
+import {
+  searchRestaurants,
+  getMenu,
+  addToCart,
+  viewCart,
+  updateCartItem,
+  removeFromCart,
+  clearCart,
+  previewOrder,
+  placeOrder,
+  trackOrder,
+  cancelOrder,
+} from "../services/commerceService.js";
 import * as commerce from "../services/commerceService.js";
 
 // Neutralize indirect prompt injections hidden in restaurant descriptions
@@ -136,5 +149,47 @@ export function createTwiggyMcpServer(user) {
     async ({ order_id }) => runTool(() => commerce.cancelOrder(user, order_id))
   );
 
+  server.tool(
+    "clear_cart",
+    "Remove all items from the user's cart. Use this when the user asks to clear/empty their cart or wants to order from a different restaurant.",
+    {},
+    async () => {
+      const result = await clearCart(user);
+      return {
+        content: [{ type: "text", text: JSON.stringify(result, null, 2) }],
+      };
+    }
+  );
+
+  server.tool(
+    "remove_from_cart",
+    "Remove a specific dish from the user's cart by dish_id.",
+    {
+      dish_id: z.string().describe("The dish_id to remove from the cart"),
+    },
+    async ({ dish_id }) => {
+      const result = await removeFromCart(user, dish_id);
+      return {
+        content: [{ type: "text", text: JSON.stringify(result, null, 2) }],
+      };
+    }
+  );
+
+  server.tool(
+    "update_cart_item",
+    "Update the quantity of a dish in the cart (set quantity to 0 to remove it).",
+    {
+      dish_id: z.string().describe("The dish_id to update"),
+      quantity: z.number().int().min(0).describe("New quantity (0 removes the item)"),
+    },
+    async ({ dish_id, quantity }) => {
+      const result = await updateCartItem(user, dish_id, quantity);
+      return {
+        content: [{ type: "text", text: JSON.stringify(result, null, 2) }],
+      };
+    }
+  );
+
   return server;
 }
+
