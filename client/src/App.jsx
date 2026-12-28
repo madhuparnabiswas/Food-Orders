@@ -3,8 +3,28 @@ import ReactMarkdown from "react-markdown";
 import OrderTracker, { isOrderActive } from "./components/OrderTracker.jsx";
 import logoImg from "./assets/logo.png";
 
-const API_BASE = import.meta.env.VITE_API_URL || "http://localhost:4000";
+const API_BASE = (import.meta.env.VITE_API_URL || "http://localhost:4000").replace(/\/+$/, "");
 const TOKEN_STORAGE_KEY = "twiggy_token";
+const COLD_START_MESSAGE =
+    "Server is waking up on Render's free tier (up to ~1 min). Please try again in a moment.";
+const WAKING_INDICATOR_MESSAGE =
+    "Waking up the backend server... First request after idle can take up to 60 seconds.";
+const COLD_START_STATUSES = new Set([502, 503, 504]);
+const AUTH_TIMEOUT_MS = 65_000;
+const WAKING_NOTICE_MS = 4_000;
+
+const getAuthErrorMessage = (res, data) => {
+    if (res.status === 401 || res.status === 403) {
+        return data?.error || "Invalid email or password.";
+    }
+    if (COLD_START_STATUSES.has(res.status)) {
+        return COLD_START_MESSAGE;
+    }
+    return data?.error || "Sign-in failed. Please try again.";
+};
+
+const isNetworkOrTimeoutError = (err) =>
+    err?.name === "AbortError" || err instanceof TypeError;
 
 const DIET_OPTIONS = [
     { value: "veg", label: "veg" },
@@ -129,7 +149,7 @@ function ToolTrace({ tools }) {
     );
 }
 
-function AuthScreen({ onAuthenticated, onGuestSession, authError, authLoading, clearError }) {
+function AuthScreen({ onAuthenticated, onGuestSession, authError, authLoading, authWaking, clearError }) {
     const [mode, setMode] = useState("login");
     const [form, setForm] = useState({
         name: "",
@@ -141,6 +161,10 @@ function AuthScreen({ onAuthenticated, onGuestSession, authError, authLoading, c
         allergens: "",
         budget: 500,
     });
+
+    useEffect(() => {
+        fetch(`${API_BASE}/api/health`).catch(() => {});
+    }, []);
 
     const handleSubmit = (e) => {
         e.preventDefault();
@@ -204,6 +228,13 @@ function AuthScreen({ onAuthenticated, onGuestSession, authError, authLoading, c
                 {authError && (
                     <div className="rounded-2xl bg-[#FFE6EE] border border-[#FF004C]/25 px-3.5 py-2.5 text-xs text-[#C7003B]">
                         {authError}
+                    </div>
+                )}
+
+                {authWaking && (
+                    <div className="rounded-2xl bg-[#FFF8E1] border border-[#FFBA00]/35 px-3.5 py-2.5 text-[11px] text-[#8C6200] flex items-center gap-2">
+                        <span className="h-2 w-2 rounded-full bg-[#FFBA00] animate-pulse shrink-0" />
+                        <span>{WAKING_INDICATOR_MESSAGE}</span>
                     </div>
                 )}
 
@@ -371,6 +402,7 @@ export default function App() {
     const [token, setToken] = useState(() => localStorage.getItem(TOKEN_STORAGE_KEY) || "");
     const [authChecking, setAuthChecking] = useState(Boolean(localStorage.getItem(TOKEN_STORAGE_KEY)));
     const [authLoading, setAuthLoading] = useState(false);
+    const [authWaking, setAuthWaking] = useState(false);
     const [authError, setAuthError] = useState("");
     const [profileSaving, setProfileSaving] = useState(false);
     const [profileStatus, setProfileStatus] = useState(null);
@@ -460,12 +492,20 @@ export default function App() {
     };
 
     const hydrateMe = async (activeToken) => {
+        const controller = new AbortController();
+        const timeoutId = setTimeout(() => controller.abort(), AUTH_TIMEOUT_MS);
         try {
             const res = await fetch(`${API_BASE}/api/auth/me`, {
                 headers: { Authorization: `Bearer ${activeToken}` },
+                signal: controller.signal,
             });
             if (!res.ok) {
-                clearSession();
+                const data = await res.json().catch(() => null);
+                if (res.status === 401 || res.status === 403) {
+                    clearSession();
+                } else {
+                    setAuthError(getAuthErrorMessage(res, data));
+                }
                 return false;
             }
             const me = await res.json();
@@ -477,10 +517,15 @@ export default function App() {
                 setShowOrderTracker(true);
             }
             return true;
-        } catch {
-            setAuthError("Could not reach the server. Please try again.");
+        } catch (err) {
+            setAuthError(
+                isNetworkOrTimeoutError(err)
+                    ? COLD_START_MESSAGE
+                    : err?.message || "Sign-in failed. Please try again."
+            );
             return false;
         } finally {
+            clearTimeout(timeoutId);
             setAuthChecking(false);
         }
     };
@@ -511,6 +556,9 @@ export default function App() {
     const handleAuth = async (mode, payload) => {
         setAuthLoading(true);
         setAuthError("");
+        const controller = new AbortController();
+        const timeoutId = setTimeout(() => controller.abort(), AUTH_TIMEOUT_MS);
+        const wakingTimerId = setTimeout(() => setAuthWaking(true), WAKING_NOTICE_MS);
         try {
             const endpoint = mode === "signup" ? "/api/auth/signup" : "/api/auth/login";
             const body =
@@ -531,10 +579,11 @@ export default function App() {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify(body),
+                signal: controller.signal,
             });
-            const data = await res.json();
+            const data = await res.json().catch(() => null);
             if (!res.ok) {
-                setAuthError(data.error || "Authentication failed");
+                setAuthError(getAuthErrorMessage(res, data));
                 return;
             }
             localStorage.setItem(TOKEN_STORAGE_KEY, data.token);
@@ -549,8 +598,15 @@ export default function App() {
                 setShowOrderTracker(true);
             }
         } catch (err) {
-            setAuthError(`Connection error: ${err.message}`);
+            setAuthError(
+                isNetworkOrTimeoutError(err)
+                    ? COLD_START_MESSAGE
+                    : err?.message || "Sign-in failed. Please try again."
+            );
         } finally {
+            clearTimeout(timeoutId);
+            clearTimeout(wakingTimerId);
+            setAuthWaking(false);
             setAuthLoading(false);
         }
     };
@@ -558,6 +614,9 @@ export default function App() {
     const startGuestSession = async () => {
         setAuthLoading(true);
         setAuthError("");
+        const controller = new AbortController();
+        const timeoutId = setTimeout(() => controller.abort(), AUTH_TIMEOUT_MS);
+        const wakingTimerId = setTimeout(() => setAuthWaking(true), WAKING_NOTICE_MS);
         try {
             const res = await fetch(`${API_BASE}/api/eval/token`, {
                 method: "POST",
@@ -568,10 +627,11 @@ export default function App() {
                     allergens: ["peanut"],
                     budget: 500,
                 }),
+                signal: controller.signal,
             });
-            const data = await res.json();
+            const data = await res.json().catch(() => null);
             if (!res.ok) {
-                setAuthError(data.error || "Could not start guest session");
+                setAuthError(getAuthErrorMessage(res, data));
                 return;
             }
             localStorage.setItem(TOKEN_STORAGE_KEY, data.token);
@@ -580,8 +640,15 @@ export default function App() {
             setCart(null);
             await hydrateMe(data.token);
         } catch (err) {
-            setAuthError(`Connection error: ${err.message}`);
+            setAuthError(
+                isNetworkOrTimeoutError(err)
+                    ? COLD_START_MESSAGE
+                    : err?.message || "Sign-in failed. Please try again."
+            );
         } finally {
+            clearTimeout(timeoutId);
+            clearTimeout(wakingTimerId);
+            setAuthWaking(false);
             setAuthLoading(false);
         }
     };
@@ -733,6 +800,7 @@ export default function App() {
                 onGuestSession={startGuestSession}
                 authError={authError}
                 authLoading={authLoading}
+                authWaking={authWaking}
                 clearError={() => setAuthError("")}
             />
         );
